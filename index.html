@@ -6402,13 +6402,18 @@ try { const X = JSON.parse(document.getElementById('ogVoice').textContent); for 
 const vkey = t => { let h = 0x811c9dc5, g = 5381; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); h = Math.imul(h ^ c, 0x01000193) >>> 0; g = (Math.imul(g, 33) + c) >>> 0; } return h.toString(36) + g.toString(36); };
 /* Each voice file is one long MP3 holding many sentences. The talk file is fetched whole in the background; anything not there yet is asked for
    by its byte range, about 20 KB a sentence, so an answer never waits for a big download. */
-const vfull = f => { const F = VR.file[f] || (VR.file[f] = {}); return F.p || (F.p = fetch(VBASE + f + '.mp3').then(r => { if (!r.ok) throw new Error(f + ' ' + r.status); return r.arrayBuffer(); }).then(b => { F.b = b; return true; }).catch(() => { F.p = null; return false; })); };
-async function vbytes(k) { const e = VR.ix[k]; if (!e) return null; const [f, o, n] = e, F = VR.file[f] || (VR.file[f] = {});
-  if (F.b) return F.b.slice(o, o + n);
-  for (let t = 0; t < 2; t++) { const c = new AbortController(), to = setTimeout(() => c.abort(), 6000);
-    try { const q = await fetch(VBASE + f + '.mp3', { headers: { Range: `bytes=${o}-${o + n - 1}` }, signal: c.signal }); if (q.status === 206) { const b = await q.arrayBuffer(); clearTimeout(to); if (b.byteLength === n) return b; } else { clearTimeout(to); c.abort(); if (q.ok) { await vfull(f); if (F.b) return F.b.slice(o, o + n); } } }
-    catch (x) { clearTimeout(to); if (F.b) return F.b.slice(o, o + n); } }
-  return null; }
+// Some download and upload services put a small tag in front of a media file, which moves every sentence. The real size tells how far (F.sh), and each piece is checked: it must begin like an MP3.
+const vsize = f => { let n = 0; for (const k in VR.ix) if (VR.ix[k][0] === f) n = Math.max(n, VR.ix[k][1] + VR.ix[k][2]); return n; };
+const vok = b => { const u = new Uint8Array(b, 0, Math.min(3, b.byteLength)); return (u[0] === 0x49 && u[1] === 0x44 && u[2] === 0x33) || (u[0] === 0xff && (u[1] & 0xe0) === 0xe0); };
+const vfull = f => { const F = VR.file[f] || (VR.file[f] = {}); return F.p || (F.p = fetch(VBASE + f + '.mp3').then(r => { if (!r.ok) throw new Error(f + ' ' + r.status); return r.arrayBuffer(); }).then(b => { F.sh = b.byteLength - (F.n || (F.n = vsize(f))); if (F.sh < 0) throw new Error(f + ' is incomplete'); F.b = b; return true; }).catch(e => { console.warn('voice', e); F.p = null; return false; })); };
+const vrange = async (f, a, n) => { const c = new AbortController(), to = setTimeout(() => c.abort(), 6000); try { const q = await fetch(VBASE + f + '.mp3', { headers: { Range: `bytes=${a}-${a + n - 1}` }, signal: c.signal }); if (q.status !== 206) { c.abort(); return { whole: q.ok }; } const m = /\/(\d+)/.exec(q.headers.get('Content-Range') || ''), b = await q.arrayBuffer(); return { b, total: m ? +m[1] : 0 }; } finally { clearTimeout(to); } };
+async function vbytes(k) { const e = VR.ix[k]; if (!e) return null; const [f, o, n] = e, F = VR.file[f] || (VR.file[f] = {}), cut = () => { const b = F.b.slice(o + F.sh, o + F.sh + n); return vok(b) ? b : null; };
+  if (!F.n) F.n = vsize(f);
+  for (let t = 0; t < 3; t++) { if (F.b) return cut();
+    try { const r = await vrange(f, o + (F.sh || 0), n); if (r.whole) { await vfull(f); continue; } if (!r.b) continue;
+      if (r.total && r.total - F.n !== (F.sh || 0)) { F.sh = Math.max(0, r.total - F.n); continue; }   // learned the shift: ask again at the right place
+      if (r.b.byteLength === n && vok(r.b)) return r.b; await vfull(f); } catch (x) { } }
+  return F.b ? cut() : null; }
 let vctx = null; const vaudio = () => { if (!vctx) { const C = window.AudioContext || window.webkitAudioContext; if (C) try { vctx = new C(); } catch (e) { } } if (vctx && vctx.state === 'suspended') vctx.resume().catch(() => { }); return vctx; };
 ['pointerdown', 'keydown', 'touchend'].forEach(e => addEventListener(e, vaudio, { passive: true }));   // browsers allow sound only after a tap
 // one sentence, decoded, with the silence at both ends measured so the pauses between sentences can be exact
@@ -6692,11 +6697,7 @@ const STEPS = [
       `नमस्ते, और आप सबका स्वागत है! मैं हूँ ऑर्बिट गार्ड। मुझे कुशाग्र कुमार ने बनाया है, ताकि स्पेस स्टेशन safe रहे। और आज अपना presentation मैं खुद दूँगी। सारे button भी मैं खुद दबाऊँगी, बिल्कुल live, आपके सामने। बीच में कोई सवाल आए, तो रुकिए मत। बस “ऑर्बिट गार्ड” बोलिए और पूछ लीजिए, हिंदी में या English में।`); },
   async () => { await say(`Let's start with the problem. Accidents on a space station are very rare. That's good news for astronauts, but bad news for AI, because there's almost no accident data to learn from. And normal alarms only catch the problems somebody already thought of. So I do the opposite. I learn what a healthy station looks like, from physics. Then, the moment something doesn't fit, I speak up, even if nobody has ever seen that failure before. This is called zero-shot detection.`,
       `पहले problem समझते हैं। स्पेस स्टेशन पर accident बहुत कम होते हैं। Astronauts के लिए ये अच्छी बात है, लेकिन AI के लिए नहीं, क्योंकि सीखने के लिए accident का data ही नहीं मिलता। और normal alarm सिर्फ़ वही problem पकड़ते हैं, जो किसी ने पहले से सोच रखी हो। तो मैं उल्टा करती हूँ। मैं physics से सीखती हूँ कि एक healthy स्टेशन कैसा होता है। फिर जैसे ही कुछ अजीब लगता है, मैं तुरंत बता देती हूँ, चाहे वो problem पहले कभी किसी ने देखी ही न हो। इसी को कहते हैं zero-shot detection।`); },
-  async () => { await go('launch'); const a = A.LC.a;
-    if (a.done || a.lost || a.t > 0) await press('#lReset', 400);
-    await press('#lWarp button[data-w="20"]', 400);
-    await press('#lGo');
-    await say(`First, we have to get to space! I've pressed launch, and I'm running time twenty times faster. This is India's own LVM3 rocket, lifting off from Sriharikota. Two big solid boosters push it off the ground, and then the two Vikas engines light up in the air. The physics is real: as the air gets thinner, the engines push harder.`,
+  async () => { await both(async () => { await go('launch'); const a = A.LC.a; if (a.done || a.lost || a.t > 0) await press('#lReset', 60); await press('#lWarp button[data-w="20"]', 100); await press('#lGo', 150); }, `First, we have to get to space! I've pressed launch, and I'm running time twenty times faster. This is India's own LVM3 rocket, lifting off from Sriharikota. Two big solid boosters push it off the ground, and then the two Vikas engines light up in the air. The physics is real: as the air gets thinner, the engines push harder.`,
       `सबसे पहले, space में तो पहुँचें! मैंने launch दबा दिया है, और time बीस गुना तेज़ कर दिया है। ये है हमारे India का अपना LVM3 rocket, जो श्रीहरिकोटा से उड़ रहा है। दो बड़े solid boosters इसे ज़मीन से उठाते हैं, और फिर दो विकास engine हवा में ही चालू होते हैं। Physics बिल्कुल असली है: जैसे-जैसे हवा पतली होती है, engine की ताक़त बढ़ती जाती है।`);
     if (!await hold(() => A.LC.a.stage > 1 || A.LC.a.done, 6000, 'launch')) await press('#lWarp button[data-w="60"]', 100);
     await waitFor(() => A.LC.a.stage > 1 || A.LC.a.done, 8000);
@@ -6928,6 +6929,8 @@ $('#agSpeak').onclick = () => { if (!AS.pres) speak(L(...GLIMPSE_SAY())); };
 function presUI() { const on = AS.pres; dock.classList.toggle('compact', on && !AS.paused); $('#vyPause').hidden = $('#vySkip').hidden = $('#vyStop').hidden = !on; $('#vyPresent').disabled = on; $('#vyTour').disabled = on; $('#vyStep').textContent = on ? `${AS.step + 1}/${(AS.tour === 'short' ? SHORT : AS.tour ? TOUR : STEPS).length} · ${L(...(AS.tour === 'short' ? SHORTNAMES : AS.tour ? TOURNAMES : STEPNAMES)[AS.step])}` : ''; i18n(); }
 async function present(from = 0, tour = false) {
   if (AS.pres) return; AS.pres = true; AS.tour = tour === 'short' ? 'short' : !!tour; AS.stop = false; AS.paused = false; openDock(true);
+  if (A.LC.fail) { const f = document.querySelector(`#lFails [data-f="${A.LC.fail}"]`); f && f.click(); }   // a failure someone tried earlier must not crash the rocket in the talk
+  if (A.live.paused) { const b = $('#sPause'); b && b.click(); }
   const LIST = AS.tour === 'short' ? SHORT : AS.tour ? TOUR : STEPS;
   try {
     for (AS.step = from; AS.step < LIST.length; AS.step++) {
